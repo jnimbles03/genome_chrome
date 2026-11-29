@@ -10,33 +10,98 @@ const isPdfPage = () => {
     document.contentType === 'application/pdf';
 };
 
+// Page content decides how many links match, so network validation only runs
+// for a popup-requested scan and is capped per scan.
+const MAX_VALIDATIONS_PER_SCAN = 5;
+const MAX_CACHED_VALIDATIONS = 200;
+const RESCAN_INTERVAL_MS = 1000;
+
+const validationCache = new Map();
+
 // Validate URL accessibility and type
-async function validatePdfUrl(url) {
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 3000);
+function validatePdfUrl(url) {
+  if (validationCache.has(url)) {
+    return validationCache.get(url);
+  }
 
-    const response = await fetch(url, {
-      method: 'HEAD',
-      signal: controller.signal,
-      mode: 'no-cors' // Avoid CORS issues for HEAD requests
-    });
+  const validationPromise = (async () => {
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 3000);
 
-    clearTimeout(timeoutId);
+      const response = await fetch(url, {
+        method: 'HEAD',
+        signal: controller.signal,
+        mode: 'no-cors' // Avoid CORS issues for HEAD requests
+      });
 
-    return {
-      accessible: response.ok || response.type === 'opaque', // opaque = no-cors success
-      contentType: response.headers.get('Content-Type'),
-      status: response.status
-    };
-  } catch (error) {
-    // Timeout or network error
-    return { accessible: false, status: 0, error: error.message };
+      clearTimeout(timeoutId);
+
+      return {
+        accessible: response.ok || response.type === 'opaque', // opaque = no-cors success
+        contentType: response.headers.get('Content-Type'),
+        status: response.status
+      };
+    } catch (error) {
+      // Timeout or network error
+      return { accessible: false, status: 0, error: error.message };
+    }
+  })();
+
+  if (validationCache.size >= MAX_CACHED_VALIDATIONS) {
+    validationCache.delete(validationCache.keys().next().value);
+  }
+  validationCache.set(url, validationPromise);
+  return validationPromise;
+}
+
+function applyValidation(pdf, validation) {
+  if (!validation.accessible) {
+    // URL is broken/truncated (404) or blocked (403)
+    pdf.action = 'navigate'; // User must click link first
+    pdf.badge_type = 'warning';
+  } else if (validation.contentType && validation.contentType.includes('pdf')) {
+    // Direct PDF that's accessible
+    pdf.action = 'analyze';
+    pdf.is_implicit = false; // Actually a direct PDF
+    pdf.badge_type = 'success';
+  } else {
+    // Landing page with valid URL
+    pdf.action = 'peek';
+    pdf.badge_type = 'info';
   }
 }
 
-// Find all PDF links on the page and group by language
-async function findPdfLinks() {
+// Validate implicit forms, sending at most MAX_VALIDATIONS_PER_SCAN new requests.
+// Links beyond the budget stay as 'peek' and are resolved when the user opens them.
+async function validateImplicitForms(pdfs) {
+  let budget = MAX_VALIDATIONS_PER_SCAN;
+  const pending = [];
+  for (const pdf of pdfs) {
+    if (!pdf.is_implicit) continue;
+    if (!validationCache.has(pdf.url)) {
+      if (budget <= 0) continue;
+      budget--;
+    }
+    pending.push(validatePdfUrl(pdf.url).then(validation => applyValidation(pdf, validation)));
+  }
+  await Promise.all(pending);
+  return pdfs;
+}
+
+let validatedScanInFlight = null;
+
+function scanAndValidatePdfLinks() {
+  if (!validatedScanInFlight) {
+    validatedScanInFlight = validateImplicitForms(findPdfLinks()).finally(() => {
+      validatedScanInFlight = null;
+    });
+  }
+  return validatedScanInFlight;
+}
+
+// Find all PDF links on the page and group by language (no network requests)
+function findPdfLinks() {
   const links = document.querySelectorAll('a[href]');
   const pdfMap = new Map(); // Key: Base form name, Value: Object with details
 
@@ -114,35 +179,20 @@ async function findPdfLinks() {
     }
   });
 
-  // Validate URLs for implicit forms
   const pdfs = Array.from(pdfMap.values());
-  const validationPromises = pdfs.map(async (pdf) => {
+  pdfs.forEach(pdf => {
     if (pdf.is_implicit) {
-      const validation = await validatePdfUrl(pdf.url);
-
-      if (!validation.accessible) {
-        // URL is broken/truncated (404) or blocked (403)
-        pdf.action = 'navigate'; // User must click link first
-        pdf.badge_type = 'warning';
-      } else if (validation.contentType && validation.contentType.includes('pdf')) {
-        // Direct PDF that's accessible
-        pdf.action = 'analyze';
-        pdf.is_implicit = false; // Actually a direct PDF
-        pdf.badge_type = 'success';
-      } else {
-        // Landing page with valid URL
-        pdf.action = 'peek';
-        pdf.badge_type = 'info';
-      }
+      // Unvalidated implicit form: treat as a landing page until checked
+      pdf.action = 'peek';
+      pdf.badge_type = 'info';
     } else {
       // Direct PDF link
       pdf.action = 'analyze';
       pdf.badge_type = 'success';
     }
-    return pdf;
   });
 
-  return await Promise.all(validationPromises);
+  return pdfs;
 }
 
 // Helper function to safely send messages (handles extension reload)
@@ -171,7 +221,7 @@ async function performInitialScan() {
     });
   } else {
     // Send list of PDF links found on page
-    const pdfLinks = await findPdfLinks();
+    const pdfLinks = findPdfLinks();
     if (pdfLinks.length > 0) {
       safeSendMessage({
         type: 'PDF_LINKS_FOUND',
@@ -199,8 +249,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
         url: window.location.href
       });
     } else {
-      // Handle async findPdfLinks
-      findPdfLinks().then(pdfLinks => {
+      scanAndValidatePdfLinks().then(pdfLinks => {
         sendResponse({
           isPdfPage: false,
           pdfs: pdfLinks,
@@ -214,17 +263,23 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
 // Watch for dynamically added PDF links (for infinite scroll, pagination, etc.)
 let lastPdfCount = 0;
+let rescanTimer = null;
 
-const observer = new MutationObserver(async () => {
-  const currentPdfs = await findPdfLinks();
-  if (currentPdfs.length !== lastPdfCount) {
-    lastPdfCount = currentPdfs.length;
-    safeSendMessage({
-      type: 'PDF_LINKS_UPDATED',
-      pdfs: currentPdfs,
-      pageUrl: window.location.href
-    });
-  }
+// Throttled: mutations while a rescan is scheduled are folded into it.
+const observer = new MutationObserver(() => {
+  if (rescanTimer) return;
+  rescanTimer = setTimeout(() => {
+    rescanTimer = null;
+    const currentPdfs = findPdfLinks();
+    if (currentPdfs.length !== lastPdfCount) {
+      lastPdfCount = currentPdfs.length;
+      safeSendMessage({
+        type: 'PDF_LINKS_UPDATED',
+        pdfs: currentPdfs,
+        pageUrl: window.location.href
+      });
+    }
+  }, RESCAN_INTERVAL_MS);
 });
 
 // Start observing for DOM changes
