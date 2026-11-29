@@ -5,11 +5,30 @@ from flask import Blueprint, jsonify, request
 from app.services.storage import get_db, save_form
 import json
 import logging
+import re
 import time
 
 logger = logging.getLogger(__name__)
 
 dashboard_bp = Blueprint('dashboard', __name__, url_prefix='/api')
+
+# Spreadsheet apps evaluate cells that begin with these characters (optionally
+# after whitespace) as formulas when the team catalog is exported to CSV.
+_FORMULA_TRIGGER = re.compile(r'^(?:[\t\r]|\s*[=+\-@\uff1d\uff0b\uff0d\uff20])')
+_FORMULA_PREFIX = re.compile(r'^[\s=+\-@\uff1d\uff0b\uff0d\uff20]+')
+
+
+def _strip_formula_prefix(value):
+    """Recursively remove leading formula-trigger characters from strings."""
+    if isinstance(value, str):
+        if _FORMULA_TRIGGER.match(value):
+            return _FORMULA_PREFIX.sub('', value)
+        return value
+    if isinstance(value, dict):
+        return {k: _strip_formula_prefix(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_strip_formula_prefix(v) for v in value]
+    return value
 
 @dashboard_bp.route('/records_unique', methods=['GET'])
 @dashboard_bp.route('/team/forms', methods=['GET'])
@@ -121,8 +140,8 @@ def sync_team_form():
     """
     try:
         data = request.json
-        form_data = data.get('form_data')
-        user_id = data.get('user_id')
+        form_data = _strip_formula_prefix(data.get('form_data'))
+        user_id = _strip_formula_prefix(data.get('user_id'))
         
         if not form_data:
             return jsonify({"ok": False, "error": "Missing form_data"}), 400
@@ -161,7 +180,7 @@ def update_team_form():
     try:
         data = request.json
         analysis_id = data.get('analysis_id')
-        form_data = data.get('form_data')
+        form_data = _strip_formula_prefix(data.get('form_data'))
         
         if not analysis_id or not form_data:
             return jsonify({"ok": False, "error": "Missing analysis_id or form_data"}), 400
