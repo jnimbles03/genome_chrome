@@ -1,0 +1,5 @@
+# Minimal packages the formula-injection tests import from the analysis service.
+# Versions match form-genome-structured-cloudrun/requirements.txt.
+pypdf==3.17.4
+Flask==3.0.0
+psycopg2-binary==2.9.13
