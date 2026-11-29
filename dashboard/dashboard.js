@@ -300,8 +300,10 @@ function exportAllToCSV() {
 
   const escapeCsv = (value) => {
     if (value === null || value === undefined) return '';
-    const str = String(value);
-    if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+    let str = String(value);
+    // Spreadsheet apps evaluate cells starting with these characters as formulas.
+    if (/^[=+\-@\t\r]/.test(str)) str = `'${str}`;
+    if (/[",;\r\n]/.test(str)) {
       return `"${str.replace(/"/g, '""')}"`;
     }
     return str;
