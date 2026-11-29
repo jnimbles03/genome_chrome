@@ -1,0 +1,7 @@
+{
+  "name": "csv-formula-injection-tests",
+  "private": true,
+  "dependencies": {
+    "jsdom": "25.0.1"
+  }
+}
