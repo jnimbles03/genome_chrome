@@ -573,7 +573,7 @@ function displayResults(data) {
 
   // Auto-scroll to results
   setTimeout(() => {
-    document.getElementById('results').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    document.getElementById('results')?.scrollIntoView?.({ behavior: 'smooth', block: 'start' });
   }, 100);
 
   // Title - use pretty_title or form_name, not the filename
