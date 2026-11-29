@@ -779,8 +779,13 @@ function exportAllToCSV() {
 
   const escapeCsv = (value) => {
     if (value === null || value === undefined) return '';
-    const str = String(value);
-    if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+    let str = String(value);
+    // Spreadsheets evaluate a cell starting with one of these characters as a formula
+    if (typeof value !== 'number' && /^[=+\-@\t\r\n\uFF1D\uFF0B\uFF0D\uFF20]/.test(str)) {
+      str = `'${str}`;
+    }
+    // Escape quotes and wrap in quotes if contains comma, quote, or line break
+    if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes('\r')) {
       return `"${str.replace(/"/g, '""')}"`;
     }
     return str;
