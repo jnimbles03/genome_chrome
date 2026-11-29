@@ -98,9 +98,14 @@ function generateCSVContent(forms) {
   // Helper to escape CSV values
   const escapeCsv = (value) => {
     if (value === null || value === undefined) return '';
-    const str = String(value);
-    // Escape quotes and wrap in quotes if contains comma, quote, or newline
-    if (str.includes(',') || str.includes('"') || str.includes('\n')) {
+    let str = String(value);
+    // Spreadsheets evaluate cells starting with these characters (including
+    // after leading whitespace, or as full-width forms) as formulas.
+    if (/^(?:[\t\r\n]|[\s\u0000-\u001f]*[=+\-@\uff1d\uff0b\uff0d\uff20])/.test(str)) {
+      str = `'${str}`;
+    }
+    // Quote on any delimiter a spreadsheet may split on (comma, semicolon, tab).
+    if (/[",;\t\r\n]/.test(str)) {
       return `"${str.replace(/"/g, '""')}"`;
     }
     return str;
