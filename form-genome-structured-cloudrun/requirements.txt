@@ -30,7 +30,6 @@ python-dotenv==1.0.0
 # Web Scraping & Crawling
 beautifulsoup4==4.12.2
 lxml>=5.1.0
-playwright==1.40.0  # For JavaScript-rendered content and browser automation
 
 # Async/Threading
 aiohttp>=3.9.1

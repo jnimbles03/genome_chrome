@@ -7,7 +7,6 @@ import sys
 import time
 import logging
 import threading
-import requests
 import hashlib
 from io import BytesIO
 from typing import Optional, Dict, Any, List
@@ -31,6 +30,7 @@ from app.services.storage import (
     save_form, cleanup_stale_jobs
 )
 from app.services.title_llm import make_title
+from app.services import safe_http
 from app.services.llm_router import LLMError
 
 logger = logging.getLogger(__name__)
@@ -159,7 +159,7 @@ def download_pdf(url: str, timeout: float = 30.0, max_size: int = 50*1024*1024) 
     }
 
     logger.info(f"Downloading PDF: {url}")
-    response = requests.get(url, headers=headers, timeout=timeout, stream=True)
+    response = safe_http.get(url, headers=headers, timeout=timeout, stream=True)
     response.raise_for_status()
 
     # Check content length

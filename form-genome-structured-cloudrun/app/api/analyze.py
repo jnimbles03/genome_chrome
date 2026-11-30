@@ -18,6 +18,7 @@ except ImportError:
 # LLM services
 from app.services.title_llm import normalize_form_title, enforce_entity_consistency
 from app.services.llm_router import chat_complete, LLMError
+from app.services import safe_http
 from app.services.prompts import (
     SCOUT_SYSTEM_PROMPT, SCOUT_USER_PROMPT,
     ANALYST_SYSTEM_PROMPT, ANALYST_USER_PROMPT
@@ -60,7 +61,7 @@ def analyze_url_logic(url: str):
     }
     
     try:
-        resp = requests.get(url, headers=headers, timeout=20)
+        resp = safe_http.get(url, headers=headers, timeout=20)
         resp.raise_for_status()
         
         content_type = resp.headers.get('Content-Type', '').lower()
@@ -112,7 +113,7 @@ def analyze_url_logic(url: str):
             # Follow the first PDF link found
             target_pdf = pdf_links[0]
             logger.info(f"Deep Peek found PDF: {target_pdf}")
-            resp2 = requests.get(target_pdf, headers=headers, timeout=20)
+            resp2 = safe_http.get(target_pdf, headers=headers, timeout=20)
             resp2.raise_for_status()
             
             with tempfile.NamedTemporaryFile(delete=False, suffix='.pdf') as tmp:
