@@ -13,7 +13,7 @@ load_dotenv()
 
 # Import APIs
 from app.api.batch import register_batch_api
-from app.api.analyze import register_analyze_api
+from app.api.analyze import register_analyze_api, MAX_FILE_SIZE
 
 # Configure logging
 logging.basicConfig(
@@ -35,6 +35,8 @@ def create_app():
     # Configuration
     app.config['DEBUG'] = os.getenv('FLASK_DEBUG', 'false').lower() == 'true'
     app.config['SECRET_KEY'] = os.getenv('SECRET_KEY', 'dev-secret-key-change-in-production')
+    # Largest accepted upload plus headroom for multipart framing.
+    app.config['MAX_CONTENT_LENGTH'] = MAX_FILE_SIZE + 1024 * 1024
 
     # Enable CORS for API access
     CORS(app, resources={r"/api/*": {"origins": "*"}})

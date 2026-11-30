@@ -3,13 +3,81 @@
 
 from flask import Blueprint, jsonify, request
 from app.services.storage import get_db, save_form
+from functools import wraps
+import hmac
 import json
 import logging
+import os
 import time
 
 logger = logging.getLogger(__name__)
 
 dashboard_bp = Blueprint('dashboard', __name__, url_prefix='/api')
+
+# Team write bodies must be strictly smaller than this many bytes.
+MAX_TEAM_JSON_BODY = 512 * 1024
+MAX_TEAM_FORMS_LIMIT = 100
+
+
+def require_team_token(view):
+    """Reject requests whose Authorization header is not `Bearer <TEAM_API_TOKEN>`.
+
+    Runs before the request body is touched. Fails closed when TEAM_API_TOKEN
+    is unset.
+    """
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        expected = os.getenv('TEAM_API_TOKEN', '')
+        if not expected:
+            logger.error("TEAM_API_TOKEN is not set; refusing team write")
+            return jsonify({"ok": False, "error": "Team writes are not configured"}), 503
+        supplied = request.headers.get('Authorization', '')
+        if not hmac.compare_digest(supplied.encode('utf-8'), f"Bearer {expected}".encode('utf-8')):
+            return jsonify({"ok": False, "error": "Unauthorized"}), 401
+        return view(*args, **kwargs)
+    return wrapper
+
+
+def read_team_json():
+    """Read and parse a JSON object body without buffering more than MAX_TEAM_JSON_BODY bytes.
+
+    Content-Length is not trusted: chunked requests may omit it or understate
+    the stream, so the stream itself is read with a hard cap.
+    Returns (data, None) on success or (None, error_response) on failure.
+    """
+    too_large = (jsonify({"ok": False, "error": "Request body too large"}), 413)
+
+    declared = request.content_length
+    if declared is not None and declared >= MAX_TEAM_JSON_BODY:
+        return None, too_large
+
+    stream = request.stream
+    chunks = []
+    remaining = MAX_TEAM_JSON_BODY
+    while remaining > 0:
+        chunk = stream.read(remaining)
+        if not chunk:
+            break
+        chunks.append(chunk)
+        remaining -= len(chunk)
+    if remaining == 0:
+        return None, too_large
+
+    try:
+        data = json.loads(b''.join(chunks))
+    except ValueError:
+        return None, (jsonify({"ok": False, "error": "Invalid JSON"}), 400)
+    if not isinstance(data, dict):
+        return None, (jsonify({"ok": False, "error": "Expected a JSON object"}), 400)
+    return data, None
+
+
+def parse_team_forms_limit():
+    limit = request.args.get('limit', type=int)
+    if limit is None or limit < 1:
+        return MAX_TEAM_FORMS_LIMIT
+    return min(limit, MAX_TEAM_FORMS_LIMIT)
+
 
 @dashboard_bp.route('/records_unique', methods=['GET'])
 @dashboard_bp.route('/team/forms', methods=['GET'])
@@ -19,7 +87,7 @@ def get_team_forms():
     Returns a list of form objects with comprehensive metadata.
     """
     try:
-        limit = request.args.get('limit', 1000, type=int)
+        limit = parse_team_forms_limit()
         
         with get_db() as conn:
             cursor = conn.cursor()
@@ -114,17 +182,20 @@ def get_team_forms():
         return jsonify({"ok": False, "error": str(e)}), 500
 
 @dashboard_bp.route('/team/sync', methods=['POST'])
+@require_team_token
 def sync_team_form():
     """
     Sync a form analysis result from the Chrome Extension.
     Upserts the form record in the database.
     """
     try:
-        data = request.json
+        data, error = read_team_json()
+        if error:
+            return error
         form_data = data.get('form_data')
         user_id = data.get('user_id')
         
-        if not form_data:
+        if not form_data or not isinstance(form_data, dict):
             return jsonify({"ok": False, "error": "Missing form_data"}), 400
 
         # Extract core fields
@@ -154,16 +225,19 @@ def sync_team_form():
 
 
 @dashboard_bp.route('/team/update', methods=['POST'])
+@require_team_token
 def update_team_form():
     """
     Update a form record directly from the dashboard.
     """
     try:
-        data = request.json
+        data, error = read_team_json()
+        if error:
+            return error
         analysis_id = data.get('analysis_id')
         form_data = data.get('form_data')
         
-        if not analysis_id or not form_data:
+        if not analysis_id or not form_data or not isinstance(form_data, dict):
             return jsonify({"ok": False, "error": "Missing analysis_id or form_data"}), 400
 
         with get_db() as conn:
@@ -236,13 +310,16 @@ def update_team_form():
 
 
 @dashboard_bp.route('/team/delete', methods=['POST'])
+@require_team_token
 def delete_team_forms():
     """Delete forms by ID"""
     try:
-        data = request.json
+        data, error = read_team_json()
+        if error:
+            return error
         analysis_ids = data.get('analysis_ids', [])
         
-        if not analysis_ids:
+        if not analysis_ids or not isinstance(analysis_ids, list):
             return jsonify({"ok": False, "error": "No IDs provided"}), 400
             
         # Convert to integers
@@ -259,13 +336,16 @@ def delete_team_forms():
 
 
 @dashboard_bp.route('/team/reanalyze', methods=['POST'])
+@require_team_token
 def reanalyze_team_forms():
     """Re-analyze forms by ID"""
     try:
-        data = request.json
+        data, error = read_team_json()
+        if error:
+            return error
         analysis_ids = data.get('analysis_ids', [])
         
-        if not analysis_ids:
+        if not analysis_ids or not isinstance(analysis_ids, list):
             return jsonify({"ok": False, "error": "No IDs provided"}), 400
             
         ids = [int(id) for id in analysis_ids]
