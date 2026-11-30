@@ -6,9 +6,9 @@ import xml.etree.ElementTree as ET
 
 import requests
 from urllib3.util.retry import Retry
-from requests.adapters import HTTPAdapter
 from bs4 import BeautifulSoup
-from playwright.sync_api import sync_playwright
+
+from app.services.safe_http import PublicOnlyAdapter
 
 __all__ = ["EnhancedWebCrawler"]
 
@@ -31,8 +31,6 @@ DEFAULT_CFG = dict(
                 "(KHTML, like Gecko) Chrome/123.0.0.0 Safari/537.36"),
     pdf_ctypes=("application/pdf", "application/x-pdf", "binary/octet-stream"),
     max_children_per_page=50,
-    max_clicks_per_page=20,
-    enable_playwright=True,
     max_seconds=90,
     per_host_delay=0.5,
 )
@@ -65,7 +63,7 @@ class EnhancedWebCrawler:
             status_forcelist=(429, 500, 502, 503, 504),
             allowed_methods=False,
         )
-        adapter = HTTPAdapter(max_retries=retry, pool_connections=16, pool_maxsize=32)
+        adapter = PublicOnlyAdapter(max_retries=retry, pool_connections=16, pool_maxsize=32)
         self.session.mount("http://", adapter)
         self.session.mount("https://", adapter)
         self.session.headers.update({
@@ -157,15 +155,6 @@ class EnhancedWebCrawler:
 
         print(f"[crawler] Found {len(clean)} candidate links on {url}")
 
-        # PRIORITY: Run Playwright FIRST to extract embedded PDFs (e.g., Schwab forms)
-        # This ensures we harvest JavaScript-rendered content before exhausting time budget
-        if self.config.get("enable_playwright", True) and not self._too_late():
-            print(f"[crawler] Running Playwright harvest EARLY (before HEAD/GET loop)")
-            self._harvest_via_playwright(url)
-        else:
-            print(f"[crawler] Playwright disabled for {url}")
-
-        # THEN do HEAD/GET checks on candidate links if time remains
         for L in clean:
             if self._too_late():
                 break
@@ -209,101 +198,6 @@ class EnhancedWebCrawler:
             if self._too_late():
                 break
             self._crawl_recursive(child, depth + 1, max_depth, max_pages)
-
-    def _harvest_via_playwright(self, page_url: str):
-        try:
-            with sync_playwright() as p:
-                browser = p.chromium.launch(
-                    headless=True,
-                    args=["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu", "--disable-software-rasterizer"],
-                )
-                ctx = browser.new_context(
-                    user_agent=self.session.headers.get("User-Agent", DEFAULT_CFG["user_agent"]),
-                    ignore_https_errors=True,
-                )
-                page = ctx.new_page()
-                pdf_hits = []
-
-                def on_response(resp):
-                    headers = resp.headers or {}
-                    ctype = (headers.get("content-type") or "").lower()
-                    cdisp = (headers.get("content-disposition") or "").lower()
-                    looks_like_pdf = ("pdf" in ctype or (("attachment" in cdisp or "filename=" in cdisp) and ".pdf" in cdisp))
-                    if looks_like_pdf:
-                        pdf_hits.append(resp)
-
-                page.on("response", on_response)
-                page.goto(page_url, wait_until="domcontentloaded", timeout=self.config["timeout"] * 1000)
-
-                def safe_click(locator, nth=0, timeout=1200):
-                    try:
-                        if locator.nth(nth).is_visible():
-                            locator.nth(nth).click(timeout=timeout)
-                            page.wait_for_timeout(350)
-                    except Exception:
-                        pass
-
-                try:
-                    page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-                    page.wait_for_timeout(300)
-                except Exception:
-                    pass
-
-                candidates = page.locator(
-                    "a:has-text('Download'), a:has-text('Form'), a:has-text('PDF'), "
-                    "button:has-text('Download'), button:has-text('Form'), button:has-text('PDF'), "
-                    "a[download], a[href$=\".pdf\"]"
-                )
-                print(f"[crawler] Found {candidates.count()} click candidates on {page_url}")
-                for i in range(min(candidates.count(), int(self.config.get("max_clicks_per_page", 20)))):
-                    if self._too_late(): break
-                    safe_click(candidates, nth=i)
-
-                for sel in ("[aria-expanded='false']", ".accordion button", ".accordion-toggle", ".accordion-button", ".accordion-header button"):
-                    if self._too_late(): break
-                    safe_click(page.locator(sel), nth=0, timeout=800)
-                    page.wait_for_timeout(1000)
-                    try:
-                        page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-                    except Exception:
-                        pass
-
-                page.wait_for_timeout(1500)
-
-                # Direct extraction and fetch of PDF links
-                hrefs = page.evaluate("""
-                    () => {
-                        const nodes = document.querySelectorAll("a[href$='.pdf'], a[download]");
-                        return Array.from(nodes).map(n => n.href);
-                    }
-                """) or []
-                for href in hrefs[:100]:  # cap to avoid overload
-                    try:
-                        r = self.session.get(href, timeout=(self.config['timeout'], self.config['read_timeout']))
-                        if r.ok and 'pdf' in r.headers.get('content-type', '').lower():
-                            self._record_pdf(href, r.content, r.headers.get('content-type', '').lower(), referrer=page_url)
-                    except Exception as e:
-                        print(f"[crawler] direct fetch failed {href}: {e}")
-                        continue
-
-                for resp in pdf_hits:
-                    try:
-                        url = resp.url
-                        body = resp.body()
-                        hdrs = resp.headers or {}
-                        ctype = (hdrs.get("content-type") or "").lower()
-                        self._record_pdf(url, body, ctype, referrer=page_url)
-                    except Exception:
-                        continue
-        except Exception as e:
-            print(f"[crawler] Playwright error on {page_url}: {e}")
-            return
-        finally:
-            try:
-                ctx.close()
-                browser.close()
-            except Exception:
-                pass
 
     def _fetch_robots_and_sitemaps(self, start_url: str):
         base = f"{urlparse(start_url).scheme}://{urlparse(start_url).netloc}"

@@ -2,7 +2,7 @@
 # Hybrid Form Discovery - 4-Tier Cascade System
 # Tier 1: Google CSE (if available) - 3-5 seconds
 # Tier 2: Sitemap Parsing - 10-30 seconds
-# Tier 3: Web Crawler (BeautifulSoup + Playwright) - 90 seconds
+# Tier 3: Web Crawler (BeautifulSoup) - 90 seconds
 # Tier 4: LLM Discovery (fallback) - 2-4 minutes
 
 import os
@@ -19,7 +19,7 @@ def discover_forms(url: str, max_forms: int = 200, config: Optional[Dict] = None
     Tries methods in order until sufficient forms are found:
     1. Google Custom Search (if API key available)
     2. Sitemap parsing (robots.txt + XML sitemaps)
-    3. Web crawler (BeautifulSoup + Playwright)
+    3. Web crawler (BeautifulSoup)
     4. LLM discovery (last resort)
 
     Args:
@@ -66,7 +66,7 @@ def discover_forms(url: str, max_forms: int = 200, config: Optional[Dict] = None
             logger.info(f"🗺️  Tier 2: Trying sitemap parsing for {url}")
             from app.services.enhanced_crawler import EnhancedWebCrawler
 
-            crawler = EnhancedWebCrawler(config={"enable_playwright": False, "max_seconds": 30})
+            crawler = EnhancedWebCrawler(config={"max_seconds": 30})
             sitemaps = crawler._fetch_robots_and_sitemaps(url)
             sitemap_urls = crawler._seed_from_sitemaps(sitemaps)
 
@@ -90,10 +90,8 @@ def discover_forms(url: str, max_forms: int = 200, config: Optional[Dict] = None
             from app.services.enhanced_crawler import EnhancedWebCrawler
 
             crawler_config = {
-                "enable_playwright": config.get("enable_playwright", True),
                 "max_seconds": config.get("crawler_timeout", 90),
                 "max_children_per_page": 50,
-                "max_clicks_per_page": 20,
             }
 
             crawler = EnhancedWebCrawler(config=crawler_config)
@@ -162,29 +160,29 @@ def discover_forms_smart(url: str, max_forms: int = 200, strategy: str = "auto")
         List of PDF URLs
     """
     if strategy == "fast":
-        config = {"enable_playwright": False, "crawler_timeout": 0, "llm_timeout": 0}
+        config = {"crawler_timeout": 0, "llm_timeout": 0}
     elif strategy == "thorough":
-        config = {"enable_playwright": True, "crawler_timeout": 90, "llm_timeout": 0}
+        config = {"crawler_timeout": 90, "llm_timeout": 0}
     elif strategy == "comprehensive":
-        config = {"enable_playwright": True, "crawler_timeout": 90, "llm_timeout": 180}
+        config = {"crawler_timeout": 90, "llm_timeout": 180}
     else:  # auto
         # Choose strategy based on domain characteristics
         domain = urlparse(url).netloc
 
         # Government sites: thorough (they have complex structures)
         if any(x in domain for x in [".gov", ".mil"]):
-            config = {"enable_playwright": True, "crawler_timeout": 120, "llm_timeout": 0}
+            config = {"crawler_timeout": 120, "llm_timeout": 0}
             logger.info("🏛️  Auto-selected 'thorough' strategy for government site")
 
-        # Financial sites: balanced (enable crawler + Playwright, skip LLM)
+        # Financial sites: balanced (enable crawler, skip LLM)
         # Note: Financial sites often have many links, so we need more time
         elif any(x in domain for x in ["bank", "credit", "fidelity", "schwab", "vanguard"]):
-            config = {"enable_playwright": True, "crawler_timeout": 120, "llm_timeout": 0}
+            config = {"crawler_timeout": 120, "llm_timeout": 0}
             logger.info("💰 Auto-selected 'balanced' strategy for financial site")
 
         # Default: balanced
         else:
-            config = {"enable_playwright": True, "crawler_timeout": 60, "llm_timeout": 0}
+            config = {"crawler_timeout": 60, "llm_timeout": 0}
             logger.info("⚖️  Auto-selected 'balanced' strategy")
 
     return discover_forms(url, max_forms, config)
