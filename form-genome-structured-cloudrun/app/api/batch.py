@@ -12,6 +12,7 @@ from app.services.storage import (
     update_discovery_progress, finalize_discovery
 )
 from app.services.hybrid_discover import discover_forms_smart
+from app.services.safe_http import UnsafeURLError, check_url
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +111,14 @@ def create_batch():
                 return jsonify({
                     "success": False,
                     "error": "URL cannot be empty"
+                }), 400
+
+            try:
+                seed_url = check_url(seed_url)
+            except UnsafeURLError as e:
+                return jsonify({
+                    "success": False,
+                    "error": str(e)
                 }), 400
 
             max_forms = data.get('max_forms', 5000)
