@@ -305,6 +305,19 @@ def finalize_discovery(batch_id: str, urls: List[str]):
     logger.info(f"Finalized discovery for batch {batch_id} with {len(urls)} forms")
 
 
+@retry_on_locked()
+def end_discovery(batch_id: str, discovery_status: str):
+    """Close a discovering batch that produced no jobs ('completed' or 'failed')"""
+    batch_status = 'completed' if discovery_status == 'completed' else 'failed'
+    with get_db() as conn:
+        cursor = conn.cursor()
+        cursor.execute("""
+            UPDATE batch_jobs
+            SET discovery_status = %s, status = %s, completed_at = %s
+            WHERE batch_id = %s
+        """, (discovery_status, batch_status, int(time.time()), batch_id))
+
+
 def get_next_job(worker_id: str) -> Optional[Dict]:
     """
     Get next pending job and mark as processing
