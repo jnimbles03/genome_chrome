@@ -26,6 +26,7 @@ except ImportError:
     PdfReader = None
 
 # Local imports
+from app.services.pdf_parse import parse_pdf, PdfParseError
 from app.services.storage import (
     get_next_job, complete_job, fail_job, get_queue_stats,
     save_form, cleanup_stale_jobs
@@ -196,12 +197,13 @@ def extract_first_page_text(pdf_bytes: bytes) -> str:
         raise ImportError("pypdf not installed. Run: pip install pypdf")
 
     try:
-        pdf = PdfReader(BytesIO(pdf_bytes))
-        if len(pdf.pages) == 0:
+        pdf = parse_pdf(pdf_bytes, max_pages=1)
+        if pdf.num_pages == 0:
             raise ValueError("PDF has no pages")
 
-        first_page = pdf.pages[0]
-        text = first_page.extract_text() or ""
+        if pdf.page_errors[0]:
+            raise PdfParseError(pdf.page_errors[0])
+        text = pdf.page_texts[0] or ""
 
         # Truncate to reasonable length
         if len(text) > 2000:
@@ -232,8 +234,7 @@ def calculate_complexity(pdf_bytes: bytes, text: str) -> int:
         Complexity score (0-100)
     """
     try:
-        pdf = PdfReader(BytesIO(pdf_bytes))
-        num_pages = len(pdf.pages)
+        num_pages = parse_pdf(pdf_bytes, max_pages=0).num_pages
         pdf_size = len(pdf_bytes)
         text_length = len(text)
 
