@@ -7,6 +7,7 @@
 
 import os
 import logging
+import time
 from urllib.parse import urlparse
 from typing import List, Dict, Optional
 
@@ -83,15 +84,22 @@ def discover_forms(url: str, max_forms: int = 200, config: Optional[Dict] = None
         except Exception as e:
             logger.warning(f"⚠️  Tier 2: Sitemap parsing failed: {str(e)[:100]}")
 
+    crawler_seconds = config.get("crawler_timeout", 90)
+    crawler_has_time = True
+    if config.get("deadline") is not None:
+        # Leave time to return results before the caller's hard deadline.
+        crawler_seconds = min(crawler_seconds, config["deadline"] - time.monotonic() - 10)
+        crawler_has_time = crawler_seconds >= 5
+
     # Tier 3: Try Web Crawler (THOROUGH - 90s)
-    if len(pdf_urls) < max_forms:
+    if len(pdf_urls) < max_forms and crawler_has_time:
         try:
             logger.info(f"🕷️  Tier 3: Trying web crawler for {url}")
             from app.services.enhanced_crawler import EnhancedWebCrawler
 
             crawler_config = {
                 "enable_playwright": config.get("enable_playwright", True),
-                "max_seconds": config.get("crawler_timeout", 90),
+                "max_seconds": crawler_seconds,
                 "max_children_per_page": 50,
                 "max_clicks_per_page": 20,
             }
@@ -143,7 +151,8 @@ def discover_forms(url: str, max_forms: int = 200, config: Optional[Dict] = None
     return final_urls
 
 
-def discover_forms_smart(url: str, max_forms: int = 200, strategy: str = "auto") -> List[str]:
+def discover_forms_smart(url: str, max_forms: int = 200, strategy: str = "auto",
+                         max_seconds: Optional[float] = None) -> List[str]:
     """
     Smart discovery with strategy selection.
 
@@ -157,6 +166,8 @@ def discover_forms_smart(url: str, max_forms: int = 200, strategy: str = "auto")
         url: Starting URL
         max_forms: Max forms to discover
         strategy: Discovery strategy
+        max_seconds: Optional overall time budget; the crawler tier is
+            shortened to fit inside it
 
     Returns:
         List of PDF URLs
@@ -186,5 +197,8 @@ def discover_forms_smart(url: str, max_forms: int = 200, strategy: str = "auto")
         else:
             config = {"enable_playwright": True, "crawler_timeout": 60, "llm_timeout": 0}
             logger.info("⚖️  Auto-selected 'balanced' strategy")
+
+    if max_seconds is not None:
+        config["deadline"] = time.monotonic() + max_seconds
 
     return discover_forms(url, max_forms, config)

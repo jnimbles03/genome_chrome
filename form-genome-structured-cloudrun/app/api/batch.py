@@ -4,14 +4,14 @@
 from flask import Blueprint, request, jsonify
 from typing import Dict, Any, List
 import logging
-import threading
 
 from app.services.storage import (
     add_batch, get_batch_status, get_recent_batches,
-    get_queue_stats, init_db, create_discovering_batch,
-    update_discovery_progress, finalize_discovery
+    get_queue_stats, init_db
 )
-from app.services.hybrid_discover import discover_forms_smart
+from app.services.discovery_runner import (
+    start_discovery, DiscoveryCapacityError, DISCOVERY_DEADLINE_SECONDS
+)
 
 logger = logging.getLogger(__name__)
 
@@ -21,43 +21,7 @@ batch_bp = Blueprint('batch', __name__, url_prefix='/api/batch')
 # Initialize database on import
 # Database initialized in create_app
 
-# =============================================================================
-# Background Discovery
-# =============================================================================
-
-def discover_async(batch_id: str, seed_url: str, max_forms: int):
-    """
-    Background thread to discover forms and update progress
-    NOTE: Currently unused - synchronous discovery is used instead to avoid SQLite locking
-    """
-    try:
-        logger.info(f"Starting async hybrid discovery for batch {batch_id}: {seed_url}")
-        update_discovery_progress(batch_id, 0, 'in_progress')
-
-        # Use hybrid discovery (4-tier cascade)
-        pdf_urls = discover_forms_smart(
-            url=seed_url,
-            max_forms=max_forms,
-            strategy="auto"
-        )
-
-        if not pdf_urls:
-            update_discovery_progress(batch_id, 0, 'completed')
-            finalize_discovery(batch_id, [])
-            logger.info(f"No PDFs found for batch {batch_id}")
-            return
-
-        # Update with discovered count
-        update_discovery_progress(batch_id, len(pdf_urls), 'completed')
-
-        # Finalize batch with discovered URLs
-        finalize_discovery(batch_id, pdf_urls)
-
-        logger.info(f"Discovery complete for batch {batch_id}: {len(pdf_urls)} forms")
-
-    except Exception as e:
-        logger.error(f"Async discovery error for batch {batch_id}: {str(e)}")
-        update_discovery_progress(batch_id, 0, 'failed')
+MAX_DISCOVERY_FORMS = 5000
 
 # =============================================================================
 # API Endpoints
@@ -92,6 +56,10 @@ def create_batch():
         "total_jobs": 100,
         "message": "Batch created successfully"
     }
+
+    Website discovery answers 202 right away with a batch in 'discovering'
+    state; poll /api/batch/status/<batch_id> for progress. It answers 429 when
+    every discovery slot on this instance is busy.
     """
     try:
         # Parse request
@@ -104,56 +72,44 @@ def create_batch():
 
         # Check if this is a discovery request (single URL)
         if 'url' in data and 'urls' not in data:
-            # Website discovery mode - SYNCHRONOUS to avoid SQLite locking issues
-            seed_url = data.get('url', '').strip()
+            seed_url = data.get('url')
+            seed_url = seed_url.strip() if isinstance(seed_url, str) else ''
             if not seed_url:
                 return jsonify({
                     "success": False,
                     "error": "URL cannot be empty"
                 }), 400
 
-            max_forms = data.get('max_forms', 5000)
-            batch_name = data.get('name', f"Scan of {seed_url}")
-
-            logger.info(f"Starting hybrid discovery for {seed_url} (max {max_forms} forms)")
-
-            # Use hybrid discovery (4-tier cascade: CSE → Sitemap → Crawler → LLM)
             try:
-                pdf_urls = discover_forms_smart(
-                    url=seed_url,
-                    max_forms=max_forms,
-                    strategy="auto"  # Auto-selects best strategy based on domain
-                )
-            except Exception as e:
-                logger.error(f"Hybrid discovery failed for {seed_url}: {str(e)}")
+                max_forms = int(data.get('max_forms', MAX_DISCOVERY_FORMS))
+            except (TypeError, ValueError):
                 return jsonify({
                     "success": False,
-                    "error": f"Discovery failed: {str(e)}"
+                    "error": "max_forms must be an integer"
                 }), 400
+            max_forms = max(1, min(max_forms, MAX_DISCOVERY_FORMS))
+            batch_name = data.get('name') or f"Scan of {seed_url}"
 
-            if not pdf_urls:
-                return jsonify({
+            try:
+                batch_id = start_discovery(seed_url, max_forms, batch_name)
+            except DiscoveryCapacityError:
+                logger.warning(f"Discovery rejected for {seed_url}: all slots busy")
+                response = jsonify({
                     "success": False,
-                    "error": "No PDF forms found on this website"
-                }), 404
+                    "error": "Too many website scans in progress; try again shortly"
+                })
+                response.headers['Retry-After'] = str(DISCOVERY_DEADLINE_SECONDS)
+                return response, 429
 
-            # Create batch with discovered URLs (no threading, no async)
-            batch_id = add_batch(
-                urls=pdf_urls,
-                batch_name=batch_name,
-                config={},
-                discovery_status='completed'
-            )
-
-            logger.info(f"Synchronous discovery complete for batch {batch_id}: {len(pdf_urls)} forms")
+            logger.info(f"Queued hybrid discovery for batch {batch_id}: {seed_url} (max {max_forms} forms)")
 
             return jsonify({
                 "success": True,
                 "batch_id": batch_id,
-                "total_jobs": len(pdf_urls),
-                "status": "created",
-                "message": f"Batch created with {len(pdf_urls)} forms"
-            }), 201
+                "total_jobs": 0,
+                "status": "discovering",
+                "message": "Website scan started; poll batch status for progress"
+            }), 202
 
         # Original behavior: Direct PDF URLs
         urls = data.get('urls', [])
