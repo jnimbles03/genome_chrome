@@ -149,9 +149,16 @@ def init_db():
                 completed_at BIGINT,
                 config TEXT,
                 discovery_status TEXT,
-                discovered_count INTEGER DEFAULT 0
+                discovered_count INTEGER DEFAULT 0,
+                owner_hash TEXT,
+                seed_url TEXT
             )
         """)
+
+        # Rows created before ownership existed keep a NULL owner and are
+        # never returned by the owner-scoped queries.
+        cursor.execute("ALTER TABLE batch_jobs ADD COLUMN IF NOT EXISTS owner_hash TEXT")
+        cursor.execute("ALTER TABLE batch_jobs ADD COLUMN IF NOT EXISTS seed_url TEXT")
 
         # Create indexes for performance
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_forms_url_hash ON forms(url_hash)")
@@ -161,6 +168,7 @@ def init_db():
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_queue_batch ON job_queue(batch_id)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_queue_priority ON job_queue(priority DESC, created_at)")
         cursor.execute("CREATE INDEX IF NOT EXISTS idx_batch_id ON batch_jobs(batch_id)")
+        cursor.execute("CREATE INDEX IF NOT EXISTS idx_batch_owner ON batch_jobs(owner_hash, created_at DESC)")
 
         conn.commit()
         logger.info("PostgreSQL database initialized successfully")
@@ -205,7 +213,8 @@ def add_job(url: str, batch_id: Optional[str] = None, priority: int = 0, max_ret
 
 
 @retry_on_locked()  # Use default aggressive retry
-def add_batch(urls: List[str], batch_name: Optional[str] = None, config: Optional[Dict] = None, discovery_status: Optional[str] = None) -> str:
+def add_batch(urls: List[str], batch_name: Optional[str] = None, config: Optional[Dict] = None, discovery_status: Optional[str] = None,
+              owner_hash: Optional[str] = None, seed_url: Optional[str] = None) -> str:
     """
     Add a batch of jobs to the queue
 
@@ -219,9 +228,10 @@ def add_batch(urls: List[str], batch_name: Optional[str] = None, config: Optiona
 
         # Create batch record
         cursor.execute("""
-            INSERT INTO batch_jobs (batch_id, name, total_jobs, status, created_at, config, discovery_status, discovered_count)
-            VALUES (%s, %s, %s, 'running', %s, %s, %s, %s)
-        """, (batch_id, batch_name, len(urls), int(time.time()), json.dumps(config or {}), discovery_status, len(urls) if discovery_status == 'completed' else 0))
+            INSERT INTO batch_jobs (batch_id, name, total_jobs, status, created_at, config, discovery_status, discovered_count, owner_hash, seed_url)
+            VALUES (%s, %s, %s, 'running', %s, %s, %s, %s, %s, %s)
+        """, (batch_id, batch_name, len(urls), int(time.time()), json.dumps(config or {}), discovery_status,
+              len(urls) if discovery_status == 'completed' else 0, owner_hash, seed_url))
 
         # Add jobs
         job_ids = []
@@ -235,7 +245,8 @@ def add_batch(urls: List[str], batch_name: Optional[str] = None, config: Optiona
 
 
 @retry_on_locked()  # Use default aggressive retry
-def create_discovering_batch(batch_name: str, config: Optional[Dict] = None) -> str:
+def create_discovering_batch(batch_name: str, config: Optional[Dict] = None,
+                             owner_hash: Optional[str] = None, seed_url: Optional[str] = None) -> str:
     """
     Create a batch in 'discovering' state (before URLs are known)
 
@@ -247,9 +258,9 @@ def create_discovering_batch(batch_name: str, config: Optional[Dict] = None) -> 
     with get_db() as conn:
         cursor = conn.cursor()
         cursor.execute("""
-            INSERT INTO batch_jobs (batch_id, name, total_jobs, status, created_at, config, discovery_status, discovered_count)
-            VALUES (%s, %s, 0, 'discovering', %s, %s, 'in_progress', 0)
-        """, (batch_id, batch_name, int(time.time()), json.dumps(config or {})))
+            INSERT INTO batch_jobs (batch_id, name, total_jobs, status, created_at, config, discovery_status, discovered_count, owner_hash, seed_url)
+            VALUES (%s, %s, 0, 'discovering', %s, %s, 'in_progress', 0, %s, %s)
+        """, (batch_id, batch_name, int(time.time()), json.dumps(config or {}), owner_hash, seed_url))
 
     logger.info(f"Created discovering batch {batch_id}")
     return batch_id
@@ -429,11 +440,23 @@ def _update_batch_progress(cursor, batch_id: str):
 # Progress & Status Queries
 # =============================================================================
 
-def get_batch_status(batch_id: str) -> Optional[Dict]:
-    """Get batch job status"""
+_BATCH_PUBLIC_COLUMNS = (
+    "id, batch_id, name, total_jobs, completed_jobs, failed_jobs, status, "
+    "created_at, completed_at, config, discovery_status, discovered_count"
+)
+
+
+def get_batch_status(batch_id: str, owner_hash: str) -> Optional[Dict]:
+    """Get status of a batch owned by owner_hash; None if missing or not owned."""
+    if not owner_hash:
+        return None
+
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("SELECT * FROM batch_jobs WHERE batch_id = %s", (batch_id,))
+        cursor.execute(
+            f"SELECT {_BATCH_PUBLIC_COLUMNS}, seed_url FROM batch_jobs WHERE batch_id = %s AND owner_hash = %s",
+            (batch_id, owner_hash)
+        )
         row = cursor.fetchone()
         if not row:
             return None
@@ -446,7 +469,7 @@ def get_batch_status(batch_id: str) -> Optional[Dict]:
             FROM job_queue
             WHERE batch_id = %s
             GROUP BY status
-        """, (batch_id,))
+        """, (batch['batch_id'],))
 
         breakdown = {row['status']: row['count'] for row in cursor.fetchall()}
         batch['job_breakdown'] = breakdown
@@ -480,15 +503,19 @@ def get_queue_stats() -> Dict:
         return stats
 
 
-def get_recent_batches(limit: int = 10) -> List[Dict]:
-    """Get recent batch jobs"""
+def get_recent_batches(owner_hash: str, limit: int = 10) -> List[Dict]:
+    """Get recent batch jobs owned by owner_hash"""
+    if not owner_hash:
+        return []
+
     with get_db() as conn:
         cursor = conn.cursor()
-        cursor.execute("""
-            SELECT * FROM batch_jobs
+        cursor.execute(f"""
+            SELECT {_BATCH_PUBLIC_COLUMNS} FROM batch_jobs
+            WHERE owner_hash = %s
             ORDER BY created_at DESC
             LIMIT %s
-        """, (limit,))
+        """, (owner_hash, limit))
 
         return [dict(row) for row in cursor.fetchall()]
 
