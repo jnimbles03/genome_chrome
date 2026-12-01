@@ -105,19 +105,20 @@ def test_batch_operations():
         batch_id = add_batch(
             urls=test_urls,
             batch_name="Test Batch",
-            config={"test": True}
+            config={"test": True},
+            owner_hash="test-owner"
         )
         logger.info(f"✓ Created batch: {batch_id}")
 
         # Get batch status
-        status = get_batch_status(batch_id)
+        status = get_batch_status(batch_id, owner_hash="test-owner")
         if not status:
             raise Exception("Failed to get batch status")
 
         logger.info(f"✓ Batch status: {status['status']}, {status['total_jobs']} jobs")
 
         # Get recent batches
-        batches = get_recent_batches(limit=5)
+        batches = get_recent_batches(owner_hash="test-owner", limit=5)
         logger.info(f"✓ Retrieved {len(batches)} recent batches")
 
         print("✅ PASS: Batch operations")
@@ -222,6 +223,7 @@ def test_api_endpoints():
         # Create Flask test client
         app = create_app()
         client = app.test_client()
+        auth = {"Authorization": "Bearer test-token-placeholder"}
 
         # Test health endpoint
         response = client.get('/health')
@@ -245,6 +247,7 @@ def test_api_endpoints():
                 ],
                 "name": "API Test Batch"
             },
+            headers=auth,
             content_type='application/json'
         )
 
@@ -256,7 +259,7 @@ def test_api_endpoints():
         logger.info(f"✓ Created batch via API: {batch_id}")
 
         # Test batch status
-        response = client.get(f'/api/batch/status/{batch_id}')
+        response = client.get(f'/api/batch/status/{batch_id}', headers=auth)
         if response.status_code != 200:
             raise Exception(f"Batch status failed: {response.status_code}")
 
@@ -264,7 +267,7 @@ def test_api_endpoints():
         logger.info(f"✓ Retrieved batch status: {status_data['batch']['status']}")
 
         # Test batch list
-        response = client.get('/api/batch/list?limit=5')
+        response = client.get('/api/batch/list?limit=5', headers=auth)
         if response.status_code != 200:
             raise Exception(f"Batch list failed: {response.status_code}")
 

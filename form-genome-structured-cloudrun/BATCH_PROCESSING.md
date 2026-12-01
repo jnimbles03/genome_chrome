@@ -106,10 +106,15 @@ FLASK_PORT=8080 python3 main.py
 
 ## API Usage
 
+Create, status, and list calls require `Authorization: Bearer <token>`, where
+`<token>` is a random secret of at least 16 characters chosen by the caller.
+A caller only sees batches created with the same token.
+
 ### Create Batch
 
 ```bash
 curl -X POST http://localhost:8080/api/batch/create \
+  -H "Authorization: Bearer $BATCH_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{
     "urls": [
@@ -133,7 +138,7 @@ Response:
 ### Check Batch Status
 
 ```bash
-curl http://localhost:8080/api/batch/status/batch_1234567890_abc123
+curl -H "Authorization: Bearer $BATCH_TOKEN" http://localhost:8080/api/batch/status/batch_1234567890_abc123
 ```
 
 Response:
@@ -161,7 +166,7 @@ Response:
 ### List Recent Batches
 
 ```bash
-curl http://localhost:8080/api/batch/list?limit=10
+curl -H "Authorization: Bearer $BATCH_TOKEN" "http://localhost:8080/api/batch/list?limit=10"
 ```
 
 ### Get Queue Stats

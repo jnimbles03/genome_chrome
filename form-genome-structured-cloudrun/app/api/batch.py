@@ -2,7 +2,8 @@
 # RESTful API endpoints for batch processing
 
 from flask import Blueprint, request, jsonify
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
+import hashlib
 import logging
 import threading
 
@@ -20,6 +21,31 @@ batch_bp = Blueprint('batch', __name__, url_prefix='/api/batch')
 
 # Initialize database on import
 # Database initialized in create_app
+
+# =============================================================================
+# Caller Identity
+# =============================================================================
+
+# The bearer token is an opaque, caller-generated secret; whoever holds it owns
+# the batches created with it. Only its hash is stored.
+MIN_TOKEN_LENGTH = 16
+
+
+def _caller_owner_hash() -> Optional[str]:
+    """Return the owner hash for the request's bearer token, or None."""
+    header = request.headers.get('Authorization', '')
+    scheme, _, token = header.partition(' ')
+    token = token.strip()
+    if scheme.lower() != 'bearer' or len(token) < MIN_TOKEN_LENGTH:
+        return None
+    return hashlib.sha256(f"batch-owner:{token}".encode()).hexdigest()
+
+
+def _unauthorized():
+    return jsonify({
+        "success": False,
+        "error": f"Authorization: Bearer <token> required (token of at least {MIN_TOKEN_LENGTH} characters)"
+    }), 401
 
 # =============================================================================
 # Background Discovery
@@ -68,6 +94,8 @@ def create_batch():
     """
     Create a new batch of jobs.
 
+    Requires `Authorization: Bearer <token>`; the batch is owned by that token.
+
     Request body (Option 1 - Direct PDF URLs):
     {
         "urls": ["https://example.com/form1.pdf", "https://example.com/form2.pdf"],
@@ -93,6 +121,10 @@ def create_batch():
         "message": "Batch created successfully"
     }
     """
+    owner_hash = _caller_owner_hash()
+    if not owner_hash:
+        return _unauthorized()
+
     try:
         # Parse request
         data = request.get_json()
@@ -113,7 +145,7 @@ def create_batch():
                 }), 400
 
             max_forms = data.get('max_forms', 5000)
-            batch_name = data.get('name', f"Scan of {seed_url}")
+            batch_name = data.get('name') or "Website scan"
 
             logger.info(f"Starting hybrid discovery for {seed_url} (max {max_forms} forms)")
 
@@ -142,7 +174,9 @@ def create_batch():
                 urls=pdf_urls,
                 batch_name=batch_name,
                 config={},
-                discovery_status='completed'
+                discovery_status='completed',
+                owner_hash=owner_hash,
+                seed_url=seed_url
             )
 
             logger.info(f"Synchronous discovery complete for batch {batch_id}: {len(pdf_urls)} forms")
@@ -189,7 +223,8 @@ def create_batch():
         batch_id = add_batch(
             urls=valid_urls,
             batch_name=batch_name,
-            config=config
+            config=config,
+            owner_hash=owner_hash
         )
 
         logger.info(f"Created batch {batch_id} with {len(valid_urls)} jobs")
@@ -214,6 +249,9 @@ def get_status(batch_id: str):
     """
     Get status of a batch.
 
+    Requires `Authorization: Bearer <token>`; batches owned by other tokens
+    are reported as not found.
+
     Response:
     {
         "success": true,
@@ -236,8 +274,12 @@ def get_status(batch_id: str):
         }
     }
     """
+    owner_hash = _caller_owner_hash()
+    if not owner_hash:
+        return _unauthorized()
+
     try:
-        batch = get_batch_status(batch_id)
+        batch = get_batch_status(batch_id, owner_hash=owner_hash)
 
         if not batch:
             return jsonify({
@@ -261,7 +303,9 @@ def get_status(batch_id: str):
 @batch_bp.route('/list', methods=['GET'])
 def list_batches():
     """
-    List recent batches.
+    List recent batches owned by the caller.
+
+    Requires `Authorization: Bearer <token>`.
 
     Query parameters:
     - limit: Number of batches to return (default 10, max 100)
@@ -285,13 +329,17 @@ def list_batches():
         "count": 10
     }
     """
+    owner_hash = _caller_owner_hash()
+    if not owner_hash:
+        return _unauthorized()
+
     try:
         # Parse limit parameter
         limit = request.args.get('limit', default=10, type=int)
         limit = max(1, min(limit, 100))  # Clamp between 1 and 100
 
         # Get batches
-        batches = get_recent_batches(limit=limit)
+        batches = get_recent_batches(owner_hash=owner_hash, limit=limit)
 
         return jsonify({
             "success": True,
