@@ -633,6 +633,18 @@
       e.target.value = ''; // Reset file input
     });
 
+    // Per-browser token that owns this browser's website scans
+    function getBatchToken() {
+      let token = localStorage.getItem('formGenomeBatchToken');
+      if (!token) {
+        const bytes = new Uint8Array(32);
+        crypto.getRandomValues(bytes);
+        token = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+        localStorage.setItem('formGenomeBatchToken', token);
+      }
+      return token;
+    }
+
     // Crawl function
     async function startCrawl() {
       const urlInput = document.getElementById('urlInput');
@@ -660,7 +672,8 @@
         const createResponse = await fetch('/api/batch/create', {
           method: 'POST',
           headers: {
-            'Content-Type': 'application/json'
+            'Content-Type': 'application/json',
+            'Authorization': `Bearer ${getBatchToken()}`
           },
           body: JSON.stringify({
             url: url,
@@ -683,7 +696,9 @@
         const checkStatus = async () => {
           attempts++;
 
-          const statusResponse = await fetch(`/api/batch/status/${batchId}`);
+          const statusResponse = await fetch(`/api/batch/status/${batchId}`, {
+            headers: { 'Authorization': `Bearer ${getBatchToken()}` }
+          });
           const status = await statusResponse.json();
 
           if (status.status === 'completed') {
