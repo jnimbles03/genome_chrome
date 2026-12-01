@@ -14,6 +14,7 @@ try:
     from pypdf import PdfReader
 except ImportError:
     PdfReader = None
+from app.services.pdf_parse import parse_pdf
 
 # LLM services
 from app.services.title_llm import normalize_form_title, enforce_entity_consistency
@@ -173,24 +174,20 @@ def analyze_pdf_file(file_path: str, filename: str, url: str = None) -> Dict[str
         return {"error": "PDF library missing", "fileName": filename, "fileType": "PDF"}
 
     try:
-        reader = PdfReader(file_path)
-        num_pages = len(reader.pages)
+        with open(file_path, 'rb') as f:
+            pdf_content = parse_pdf(f.read(), max_pages=5)
+        num_pages = pdf_content.num_pages
         
         # Extract and clean text
         text_pages = []
-        for i in range(min(5, num_pages)):
-            try:
-                t = reader.pages[i].extract_text()
-                if t: text_pages.append(f"--- PAGE {i+1} ---\n{clean_text(t)}")
-            except: pass
+        for i, t in enumerate(pdf_content.page_texts):
+            if t: text_pages.append(f"--- PAGE {i+1} ---\n{clean_text(t)}")
         
         full_text = "\n\n".join(text_pages)
         first_page = text_pages[0] if text_pages else ""
 
         # Metadata
-        metadata = {}
-        if reader.metadata:
-            metadata = {k: v for k, v in reader.metadata.items() if k in ['/Title', '/Author']}
+        metadata = pdf_content.metadata
 
         # STAGE 1: GEMINI SCOUT
         logger.info(f"Stage 1 (Scout): Identifying complexity for {filename}")
