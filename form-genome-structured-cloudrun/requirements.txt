@@ -6,7 +6,7 @@ requests==2.31.0
 certifi==2023.11.17
 
 # PDF Processing
-pypdf==3.17.4
+pypdf==7.2.0
 cryptography>=41.0.0
 
 # Database
